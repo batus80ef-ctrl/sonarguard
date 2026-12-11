@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="bg512" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#0F172A" />
+      <stop offset="100%" stop-color="#05080F" />
+    </radialGradient>
+    <linearGradient id="sweep512" x1="50%" y1="50%" x2="90%" y2="15%">
+      <stop offset="0%" stop-color="#06B6D4" stop-opacity="0.05" />
+      <stop offset="100%" stop-color="#06B6D4" stop-opacity="0.7" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg512)" />
+  <circle cx="256" cy="256" r="184" fill="none" stroke="#06B6D4" stroke-opacity="0.22" stroke-width="4" />
+  <circle cx="256" cy="256" r="126" fill="none" stroke="#06B6D4" stroke-opacity="0.35" stroke-width="4" />
+  <circle cx="256" cy="256" r="68" fill="none" stroke="#06B6D4" stroke-opacity="0.55" stroke-width="4" />
+  <line x1="72" y1="256" x2="440" y2="256" stroke="#06B6D4" stroke-opacity="0.14" stroke-width="2" />
+  <line x1="256" y1="72" x2="256" y2="440" stroke="#06B6D4" stroke-opacity="0.14" stroke-width="2" />
+  <path d="M256 256 L256 72 A184 184 0 0 1 414 164 Z" fill="url(#sweep512)" />
+  <line x1="256" y1="256" x2="414" y2="164" stroke="#06B6D4" stroke-width="7" stroke-linecap="round" />
+  <circle cx="256" cy="256" r="18" fill="#06B6D4" />
+  <circle cx="352" cy="186" r="12" fill="#F59E0B" />
+  <circle cx="352" cy="186" r="24" fill="none" stroke="#F59E0B" stroke-opacity="0.4" stroke-width="3" />
+</svg>

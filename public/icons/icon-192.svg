@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" width="192" height="192">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#0F172A" />
+      <stop offset="100%" stop-color="#05080F" />
+    </radialGradient>
+    <linearGradient id="sweep" x1="50%" y1="50%" x2="90%" y2="15%">
+      <stop offset="0%" stop-color="#06B6D4" stop-opacity="0.05" />
+      <stop offset="100%" stop-color="#06B6D4" stop-opacity="0.7" />
+    </linearGradient>
+  </defs>
+  <rect width="192" height="192" rx="42" fill="url(#bg)" />
+  <circle cx="96" cy="96" r="68" fill="none" stroke="#06B6D4" stroke-opacity="0.25" stroke-width="2" />
+  <circle cx="96" cy="96" r="46" fill="none" stroke="#06B6D4" stroke-opacity="0.35" stroke-width="2" />
+  <circle cx="96" cy="96" r="24" fill="none" stroke="#06B6D4" stroke-opacity="0.55" stroke-width="2" />
+  <path d="M96 96 L96 28 A68 68 0 0 1 154 62 Z" fill="url(#sweep)" />
+  <line x1="96" y1="96" x2="154" y2="62" stroke="#06B6D4" stroke-width="3" stroke-linecap="round" />
+  <circle cx="96" cy="96" r="7" fill="#06B6D4" />
+  <circle cx="132" cy="70" r="5" fill="#F59E0B" />
+</svg>
