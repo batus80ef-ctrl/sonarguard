@@ -245,7 +245,7 @@ export class SonarEngine {
           noiseSuppression: false,
           autoGainControl: false,
           channelCount: { ideal: 2 },
-          sampleRate: { ideal: 48000 },
+          sampleRate: 48000,
         },
         video: false,
       });
@@ -547,7 +547,7 @@ export class SonarEngine {
     });
   }
 
-  analyzeFrame({ fallSensitivity = 72, countdownActive = false } = {}) {
+  analyzeFrame({ fallSensitivity = 72, countdownActive = false, imuSteady = true } = {}) {
     if (!this.isRunning || !this.hasRealMic || !this.analyser || !this.freqData) {
       return this._idleFrame();
     }
@@ -561,7 +561,7 @@ export class SonarEngine {
     // 1. TRUE CARRIER SNR (dB) — Hard-Gate Foundation
     const snrDb = this._measureTrueCarrierSnr(this.carrierFreq);
     this.currentCarrierSnrDb = snrDb;
-    const signalLocked = !this.isSweeping && snrDb >= 12;
+    const signalLocked = !this.isSweeping && snrDb >= 12 && imuSteady;
 
     let measuredAngleDeg = null;
     let doaConfidence = 0;
@@ -856,6 +856,9 @@ export class SonarEngine {
     if (this.isSweeping) {
       acousticLabel = 'Kulak Dostu Frekans Kilidi Taranıyor (17.5–19.2 kHz)...';
       acousticTone = 'info';
+    } else if (!imuSteady) {
+      acousticLabel = 'Cihaz Hareket Halinde — Ölçüm için telefonu sabit bırakın';
+      acousticTone = 'warning';
     } else if (!signalLocked) {
       acousticLabel = `Sinyal Kilidi Yok / Donanım Zayıf (SNR +${snrDb.toFixed(0)} dB < 12 dB)`;
       acousticTone = 'warning';
@@ -958,7 +961,7 @@ export class SonarEngine {
       isSweeping: false,
       signalLocked: false,
       hardwareResponse: this.hardwareResponse,
-      chirpBandLabel: '18.50–20.40k',
+      chirpBandLabel: '18.50–21.50k',
       sampleRate: this.sampleRate,
       speedOfSound: this.speedOfSound,
       audioChannelMode: 'mono',

@@ -10,12 +10,20 @@ def androidxEspressoCoreVersion = rootProject.ext.androidxEspressoCoreVersion
 android {
     namespace = "com.sonarguard.radar"
     compileSdk = rootProject.ext.compileSdkVersion
+    signingConfigs {
+        shared {
+            storeFile file('sonar-release.keystore')
+            storePassword 'sonarguard'
+            keyAlias 'sonarguard'
+            keyPassword 'sonarguard'
+        }
+    }
     defaultConfig {
         applicationId "com.sonarguard.radar"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode System.getenv("GITHUB_RUN_NUMBER")?.toInteger() ?: 1
+        versionName "1.0.${System.getenv("GITHUB_RUN_NUMBER") ?: '1'}"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -24,7 +32,11 @@ android {
         }
     }
     buildTypes {
+        debug {
+            signingConfig signingConfigs.shared
+        }
         release {
+            signingConfig signingConfigs.shared
             minifyEnabled true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }

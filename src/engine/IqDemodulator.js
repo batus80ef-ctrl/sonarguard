@@ -140,14 +140,14 @@ export class IqDemodulator {
     this.prevDispMm = totalDispMm;
     this.phaseNoiseEmaMm = this.phaseNoiseEmaMm * 0.96 + Math.min(2.0, stepJitter) * 0.04;
 
-    // 0.12 Hz – 0.50 Hz Bandpass Filter
-    const rcHp = 1 / (twoPi * 0.12);
+    // 0.15 Hz – 0.60 Hz Bandpass Filter (9–36 breaths/min)
+    const rcHp = 1 / (twoPi * 0.15);
     const alphaHp = rcHp / (rcHp + dtFrameSec);
     const hpOut = alphaHp * (this.hpPrevY + totalDispMm - this.hpPrevX);
     this.hpPrevX = totalDispMm;
     this.hpPrevY = hpOut;
 
-    const rcLp = 1 / (twoPi * 0.5);
+    const rcLp = 1 / (twoPi * 0.6);
     const alphaLp = dtFrameSec / (rcLp + dtFrameSec);
     this.lpY += alphaLp * (hpOut - this.lpY);
 
@@ -207,7 +207,7 @@ export class IqDemodulator {
         const spanSec = (peakTimes[peakTimes.length - 1] - peakTimes[0]) / 1000;
         if (spanSec >= 5.0) {
           const bpm = Math.round(((peakTimes.length - 1) / spanSec) * 60);
-          if (bpm >= 7 && bpm <= 30) breathingRpm = bpm;
+          if (bpm >= 8 && bpm <= 36) breathingRpm = bpm;
         }
       }
     }

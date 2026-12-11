@@ -63,9 +63,12 @@ export function useDeviceSensors({ onHighGForce }) {
     permissionDenied: false,
     gForce: null,
     peakG: null,
+    isSteady: true,
   });
 
   const gForceRef = useRef(null);
+  const imuUnsteadyUntilRef = useRef(0);
+  const imuSteadyRef = useRef(true);
   const onHighGForceRef = useRef(onHighGForce);
   useEffect(() => {
     onHighGForceRef.current = onHighGForce;
@@ -83,11 +86,20 @@ export function useDeviceSensors({ onHighGForce }) {
       const g = Math.sqrt(ax * ax + ay * ay + az * az) / 9.80665;
       gForceRef.current = g;
 
+      // IMU Stability Check: Flag device unsteady if shaken/moved in hand (|g - 1.0| > 0.22g)
+      const nowMs = performance.now();
+      if (Math.abs(g - 1.0) > 0.22) {
+        imuUnsteadyUntilRef.current = nowMs + 1200;
+      }
+      const isSteady = nowMs >= imuUnsteadyUntilRef.current;
+      imuSteadyRef.current = isSteady;
+
       setMotion((prev) => ({
         ...prev,
         active: true,
         gForce: g,
         peakG: prev.peakG === null ? g : Math.max(prev.peakG, g),
+        isSteady,
       }));
 
       if (g >= 2.4 && typeof onHighGForceRef.current === 'function') {
@@ -239,6 +251,7 @@ export function useDeviceSensors({ onHighGForce }) {
     battery,
     motion,
     gForceRef,
+    imuSteadyRef,
     orientation,
     gyroDegRef,
     requestMotionPermission,

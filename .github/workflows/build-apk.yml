@@ -1,5 +1,8 @@
 name: Build SonarGuard Android Debug APK
 
+permissions:
+  contents: write
+
 on:
   push:
     branches:
@@ -46,8 +49,32 @@ jobs:
           cd android
           ./gradlew assembleDebug --no-daemon --stacktrace
 
-      - name: Prepare SonarGuard-debug.apk
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk SonarGuard-debug.apk
+      - name: Prepare SonarGuard-debug.apk & OTA Bundle
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk SonarGuard-debug.apk
+          cd dist && zip -r ../ota-bundle.zip . && cd ..
+          cat <<EOF > ota-update.json
+          {
+            "version": "1.0.${{ github.run_number }}",
+            "versionCode": ${{ github.run_number }},
+            "bundleUrl": "https://github.com/${{ github.repository }}/releases/download/ota-latest/ota-bundle.zip",
+            "apkUrl": "https://github.com/${{ github.repository }}/releases/download/ota-latest/SonarGuard-debug.apk",
+            "publishedAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          }
+          EOF
+
+      - name: Publish OTA Update & APK to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ota-latest
+          name: "SonarGuard Latest (v1.0.${{ github.run_number }})"
+          body: "Otomatik derlenen sabit imzalı SonarGuard APK (v1.0.${{ github.run_number }}) ve OTA web paketi."
+          files: |
+            ota-bundle.zip
+            ota-update.json
+            SonarGuard-debug.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Upload SonarGuard-debug.apk Artifact
         uses: actions/upload-artifact@v4

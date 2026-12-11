@@ -20,9 +20,17 @@ import {
   Sparkles,
   Lock,
   Compass,
+  Download,
+  SlidersHorizontal,
+  Smartphone,
 } from 'lucide-react';
 
 import { sonarEngine } from './engine/SonarEngine.js';
+import {
+  checkForOtaUpdate,
+  applyOtaUpdate,
+  CURRENT_VERSION_NAME,
+} from './utils/otaUpdater.js';
 import { RADAR_MODES, getModeMeta } from './constants/modes.js';
 import { triggerHaptic } from './utils/haptics.js';
 import { torchStrobe } from './utils/torch.js';
@@ -97,6 +105,11 @@ export default function App() {
   const [isCalibrating, setIsCalibrating] = useState(false);
   const [calibrationProgress, setCalibrationProgress] = useState(null);
 
+  // V8 UI: Spatial Radar vs Breathing (BPM) quick focus + Wake Lock + OTA Update
+  const [radarViewMode, setRadarViewMode] = useState('spatial');
+  const [wakeLockActive, setWakeLockActive] = useState(false);
+  const [otaUpdate, setOtaUpdate] = useState(null);
+
   // Real session stats for Apple Health Activity Rings
   const [sessionStats, setSessionStats] = useState({
     protectionSeconds: 0,
@@ -125,7 +138,7 @@ export default function App() {
     isSweeping: false,
     signalLocked: false,
     hardwareResponse: [],
-    chirpBandLabel: '18.50–20.40k',
+    chirpBandLabel: '18.50–21.50k',
     clapCount: 0,
     sampleRate: 48000,
     audioChannelMode: 'mono',
@@ -172,7 +185,7 @@ export default function App() {
     isSweeping: false,
     signalLocked: false,
     hardwareResponse: [],
-    chirpBandLabel: '18.50–20.40k',
+    chirpBandLabel: '18.50–21.50k',
     clapCount: 0,
     sampleRate: 48000,
     audioChannelMode: 'mono',
@@ -228,6 +241,9 @@ export default function App() {
   useEffect(() => {
     loadTelemetrySeries('sleep', 60).then(setSleepSeries);
     loadTelemetrySeries('desk', 60).then(setDeskSeries);
+    checkForOtaUpdate().then((update) => {
+      if (update) setOtaUpdate(update);
+    });
   }, []);
 
   // Screen Wake Lock + AudioContext recovery on visibility change
@@ -236,8 +252,10 @@ export default function App() {
       if (!isRunning || !('wakeLock' in navigator)) return;
       try {
         wakeLockRef.current = await navigator.wakeLock.request('screen');
+        setWakeLockActive(true);
+        wakeLockRef.current.addEventListener?.('release', () => setWakeLockActive(false));
       } catch {
-        // Ignore if unsupported or blocked
+        setWakeLockActive(false);
       }
     };
 
@@ -246,6 +264,7 @@ export default function App() {
     } else if (wakeLockRef.current) {
       wakeLockRef.current.release().catch(() => {});
       wakeLockRef.current = null;
+      setWakeLockActive(false);
     }
 
     const onVisChange = () => {
@@ -584,6 +603,7 @@ export default function App() {
       const frame = sonarEngine.analyzeFrame({
         fallSensitivity: settings.sensitivities?.fall ?? 72,
         countdownActive: emergencyState?.phase === 'countdown',
+        imuSteady: sensors.imuSteadyRef.current,
       });
       metricsRef.current = frame;
 
@@ -921,8 +941,14 @@ export default function App() {
                 </span>
               </div>
               <div className="flex items-center gap-2 text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
-                <span>FFT {settings.fftSize}</span>
+                <span>v{CURRENT_VERSION_NAME}</span>
                 <span>•</span>
+                {wakeLockActive && (
+                  <>
+                    <span className="text-[#34C759] font-semibold">Ekran Açık</span>
+                    <span>•</span>
+                  </>
+                )}
                 {sensors.battery.supported ? (
                   <span className="inline-flex items-center gap-0.5 font-semibold">
                     {sensors.battery.charging ? (
@@ -1027,6 +1053,31 @@ export default function App() {
 
       {/* Main Content */}
       <main className="flex-1 w-full max-w-md mx-auto px-4 pt-3 pb-24 space-y-3.5">
+        {/* OTA In-Place Update Banner */}
+        {otaUpdate && (
+          <div className="ios-card rounded-2xl px-3.5 py-2.5 border-[#007AFF]/30 bg-[#007AFF]/[0.08] flex items-center justify-between gap-2.5 text-xs">
+            <div className="min-w-0">
+              <div className="font-bold text-[#007AFF] truncate">
+                Yeni Sürüm Hazır (v{otaUpdate.versionName})
+              </div>
+              <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                Mevcut uygulamayı silmeden tek dokunuşla güncelleyin
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('tap', settings.hapticsEnabled);
+                applyOtaUpdate(otaUpdate);
+              }}
+              className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#007AFF] text-white font-bold text-[11px] active:scale-[0.98] transition"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Güncelle
+            </button>
+          </div>
+        )}
+
         {/* Dynamic Island-Style Live Acoustic Classifier Pill + Auto-Lock Badge */}
         <div className="flex flex-col items-center gap-1.5">
           <div
@@ -1039,6 +1090,13 @@ export default function App() {
             />
             <span className="truncate">{liveMetrics.acousticLabel}</span>
           </div>
+
+          {isRunning && !sensors.motion.isSteady && (
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#FF3B30]/12 text-[#FF3B30] text-[10px] font-bold">
+              <Smartphone className="w-3 h-3" />
+              Cihaz Hareket Halinde (IMU) — Ölçüm için sabit bırakın
+            </div>
+          )}
 
           {isRunning && liveMetrics.signalLocked && (
             <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#34C759]/12 text-[#248A3D] dark:text-[#34C759] text-[10px] font-bold tabular-nums">
@@ -1078,6 +1136,108 @@ export default function App() {
           <>
             <PermissionBanner errorCode={permissionError} onRetryMic={handleToggleRadar} />
 
+            {/* Clean iOS Segmented Mode Switch: Mekansal Radar vs Solunum (BPM) */}
+            <div className="p-1 rounded-2xl bg-black/[0.06] dark:bg-white/[0.1] grid grid-cols-2 gap-1">
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('tap', settings.hapticsEnabled);
+                  setRadarViewMode('spatial');
+                }}
+                className={`py-2 px-3 rounded-xl text-xs font-bold transition active:scale-[0.98] ${
+                  radarViewMode === 'spatial'
+                    ? 'bg-white dark:bg-[#2C2C2E] text-[#007AFF] shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                Mekansal Radar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('tap', settings.hapticsEnabled);
+                  setRadarViewMode('breathing');
+                }}
+                className={`py-2 px-3 rounded-xl text-xs font-bold transition active:scale-[0.98] ${
+                  radarViewMode === 'breathing'
+                    ? 'bg-white dark:bg-[#2C2C2E] text-[#34C759] shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                Solunum (BPM)
+              </button>
+            </div>
+
+            {/* Primary Control Bar: Start/Stop + 2-Second Quick Frequency Sweep Calibration */}
+            <div className="grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={handleToggleRadar}
+                className={`col-span-2 py-3.5 rounded-2xl font-bold text-sm flex items-center justify-center gap-2 transition active:scale-[0.98] ${
+                  isRunning
+                    ? 'bg-[#FF3B30]/12 text-[#FF3B30]'
+                    : 'bg-[#007AFF] text-white shadow-md shadow-[#007AFF]/25'
+                }`}
+              >
+                <Power className="w-4 h-4" />
+                {isRunning ? 'Radarı Durdur' : 'Radarı Başlat'}
+              </button>
+              <button
+                type="button"
+                onClick={handleStartCalibration}
+                disabled={isCalibrating}
+                className="py-3.5 px-2 rounded-2xl ios-card font-bold text-xs text-[#007AFF] flex items-center justify-center gap-1.5 transition active:scale-[0.98] disabled:opacity-60"
+                title="2 saniyelik otomatik frekans taraması"
+              >
+                <SlidersHorizontal className={`w-3.5 h-3.5 ${isCalibrating ? 'animate-spin' : ''}`} />
+                {isCalibrating ? `${calibrationProgress?.progress ?? 0}%` : 'Kalibre Et'}
+              </button>
+            </div>
+
+            {/* Dedicated Breathing (BPM) Focus View */}
+            {radarViewMode === 'breathing' && (
+              <>
+                <div className="ios-card rounded-3xl p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                        Canlı Ultrasonik Solunum (I/Q Faz)
+                      </div>
+                      <div className="text-3xl font-black tabular-nums text-[#34C759] mt-0.5">
+                        {!isRunning
+                          ? 'Hazır'
+                          : !liveMetrics.breathingLocked
+                          ? '—'
+                          : liveMetrics.breathingRpm !== null
+                          ? `${liveMetrics.breathingRpm} BPM`
+                          : 'Ölçülüyor...'}
+                      </div>
+                    </div>
+                    <div className="text-right text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                      <div>0.15 – 0.60 Hz</div>
+                      <div className="font-semibold text-[#1C1C1E] dark:text-white">
+                        {liveMetrics.breathingLocked
+                          ? `Genlik ${(liveMetrics.breathingAmplitudeMm ?? 0).toFixed(1)} mm`
+                          : 'SNR ≥ 15 dB Gerekli'}
+                      </div>
+                      <div>SQI %{liveMetrics.breathingSqi ?? 0}</div>
+                    </div>
+                  </div>
+                </div>
+
+                <SpectrumCanvas
+                  metricsRef={metricsRef}
+                  isRunning={isRunning}
+                  carrierFreq={liveMetrics.carrierFreq || settings.carrierFreq}
+                  breathingRpm={liveMetrics.breathingRpm}
+                  breathingAmplitudeMm={liveMetrics.breathingAmplitudeMm}
+                  breathingWarmupSec={liveMetrics.breathingWarmupSec}
+                  signalQualityPct={liveMetrics.signalQualityPct}
+                  theme={settings.theme}
+                />
+              </>
+            )}
+
             {/* Apple Health 3-Ring Activity Summary */}
             <ActivityRings
               calmnessPct={sessionStats.calmnessPct}
@@ -1086,7 +1246,7 @@ export default function App() {
               isRunning={isRunning}
             />
 
-            {/* NEW: 20 Sn Akustik Kalp & Nabız Taraması (PCG) Card */}
+            {/* 20 Sn Akustik Kalp & Nabız Taraması (PCG) Card */}
             <button
               type="button"
               onClick={handleOpenPcgScanner}
@@ -1103,88 +1263,79 @@ export default function App() {
                   <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
                     {latestPcg
                       ? `Son Ölçüm: ${latestPcg.bpm} BPM • Ritim %${latestPcg.regularityPct} (${latestPcg.timeLabel})`
-                      : 'Göğüs üstü 20–110 Hz gerçek kalp sesi ölçümü'}
+                      : 'Göğüs üstü 25–105 Hz gerçek kalp sesi ölçümü'}
                   </div>
                 </div>
               </div>
               <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
             </button>
 
-            {/* Quick 4-Mode Selector Pills */}
-            <div className="grid grid-cols-4 gap-2">
-              {RADAR_MODES.map((m) => {
-                const Icon = m.icon;
-                const selected = activeMode === m.id;
-                return (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => handleSelectMode(m.id)}
-                    className={`ios-card flex flex-col items-center justify-center gap-1 py-2.5 px-1 rounded-2xl transition active:scale-[0.98] ${
-                      selected ? 'ring-2 ring-[#007AFF]' : ''
-                    }`}
-                  >
-                    <Icon
-                      className="w-4 h-4"
-                      style={{ color: selected ? '#007AFF' : m.colorHex }}
+            {radarViewMode === 'spatial' && (
+              <>
+                {/* Quick 4-Mode Selector Pills */}
+                <div className="grid grid-cols-4 gap-2">
+                  {RADAR_MODES.map((m) => {
+                    const Icon = m.icon;
+                    const selected = activeMode === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => handleSelectMode(m.id)}
+                        className={`ios-card flex flex-col items-center justify-center gap-1 py-2.5 px-1 rounded-2xl transition active:scale-[0.98] ${
+                          selected ? 'ring-2 ring-[#007AFF]' : ''
+                        }`}
+                      >
+                        <Icon
+                          className="w-4 h-4"
+                          style={{ color: selected ? '#007AFF' : m.colorHex }}
+                        />
+                        <span
+                          className={`text-[10px] font-bold leading-tight ${
+                            selected ? 'text-[#007AFF]' : 'text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {m.shortName}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Layer A: Azimuth Compass (Stereo Only) + Polar PPI / 360° Concentric Radar */}
+                <div className="ios-card rounded-3xl p-4 space-y-3.5">
+                  {liveMetrics.audioChannelMode === 'stereo' && (
+                    <AzimuthCompass
+                      trackedTargets={liveMetrics.trackedTargets}
+                      measuredAngleDeg={liveMetrics.measuredAngleDeg}
+                      audioChannelMode={liveMetrics.audioChannelMode}
+                      gyroActive={false}
+                      isRunning={isRunning}
                     />
-                    <span
-                      className={`text-[10px] font-bold leading-tight ${
-                        selected ? 'text-[#007AFF]' : 'text-slate-600 dark:text-slate-300'
-                      }`}
-                    >
-                      {m.shortName}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+                  )}
 
-            {/* Layer A: Azimuth Compass (Stereo Only) + Polar PPI / 360° Concentric Radar */}
-            <div className="ios-card rounded-3xl p-4 space-y-3.5">
-              {liveMetrics.audioChannelMode === 'stereo' && (
-                <AzimuthCompass
-                  trackedTargets={liveMetrics.trackedTargets}
-                  measuredAngleDeg={liveMetrics.measuredAngleDeg}
-                  audioChannelMode={liveMetrics.audioChannelMode}
-                  gyroActive={false}
+                  <RadarCanvas
+                    metricsRef={metricsRef}
+                    isRunning={isRunning}
+                    alertLevel={alertLevel}
+                    carrierFreq={liveMetrics.carrierFreq || settings.carrierFreq}
+                    chirpBandLabel={liveMetrics.chirpBandLabel || '18.50–21.50k'}
+                    modeLabel={activeModeMeta.name}
+                    theme={settings.theme}
+                  />
+                </div>
+
+                {/* Layer B: Live 60 FPS Doppler Waterfall Spectrogram (Heatmap) */}
+                <WaterfallCanvas
+                  metricsRef={metricsRef}
                   isRunning={isRunning}
+                  carrierFreq={liveMetrics.carrierFreq || settings.carrierFreq}
+                  signalQualityPct={liveMetrics.signalQualityPct}
+                  mtiCalibrated={liveMetrics.mtiCalibrated}
+                  theme={settings.theme}
                 />
-              )}
-
-              <RadarCanvas
-                metricsRef={metricsRef}
-                isRunning={isRunning}
-                alertLevel={alertLevel}
-                carrierFreq={liveMetrics.carrierFreq || settings.carrierFreq}
-                chirpBandLabel={liveMetrics.chirpBandLabel || '18.50–20.40k'}
-                modeLabel={activeModeMeta.name}
-                theme={settings.theme}
-              />
-
-              <button
-                type="button"
-                onClick={handleToggleRadar}
-                className={`w-full py-3.5 rounded-2xl font-bold text-sm flex items-center justify-center gap-2 transition active:scale-[0.98] ${
-                  isRunning
-                    ? 'bg-[#FF3B30]/12 text-[#FF3B30]'
-                    : 'bg-[#007AFF] text-white shadow-md shadow-[#007AFF]/25'
-                }`}
-              >
-                <Power className="w-4 h-4" />
-                {isRunning ? 'Radarı Durdur' : 'Radarı Başlat'}
-              </button>
-            </div>
-
-            {/* Layer B: Live 60 FPS Doppler Waterfall Spectrogram (Heatmap) */}
-            <WaterfallCanvas
-              metricsRef={metricsRef}
-              isRunning={isRunning}
-              carrierFreq={liveMetrics.carrierFreq || settings.carrierFreq}
-              signalQualityPct={liveMetrics.signalQualityPct}
-              mtiCalibrated={liveMetrics.mtiCalibrated}
-              theme={settings.theme}
-            />
+              </>
+            )}
 
             {/* Layer C: 4 Strict SNR Hard-Gate Telemetry Cards (Zero Fake Data!) */}
             <div className="grid grid-cols-2 gap-2.5">
@@ -1303,17 +1454,19 @@ export default function App() {
               </div>
             </div>
 
-            {/* Real Ultrasonic Breathing & Doppler Waveform + FFT Card */}
-            <SpectrumCanvas
-              metricsRef={metricsRef}
-              isRunning={isRunning}
-              carrierFreq={liveMetrics.carrierFreq || settings.carrierFreq}
-              breathingRpm={liveMetrics.breathingRpm}
-              breathingAmplitudeMm={liveMetrics.breathingAmplitudeMm}
-              breathingWarmupSec={liveMetrics.breathingWarmupSec}
-              signalQualityPct={liveMetrics.signalQualityPct}
-              theme={settings.theme}
-            />
+            {/* Real Ultrasonic Breathing & Doppler Waveform + FFT Card (shown below cards in spatial mode) */}
+            {radarViewMode === 'spatial' && (
+              <SpectrumCanvas
+                metricsRef={metricsRef}
+                isRunning={isRunning}
+                carrierFreq={liveMetrics.carrierFreq || settings.carrierFreq}
+                breathingRpm={liveMetrics.breathingRpm}
+                breathingAmplitudeMm={liveMetrics.breathingAmplitudeMm}
+                breathingWarmupSec={liveMetrics.breathingWarmupSec}
+                signalQualityPct={liveMetrics.signalQualityPct}
+                theme={settings.theme}
+              />
+            )}
 
             {activeMode === 'desk' && (
               <div className="ios-card rounded-2xl p-3.5 flex items-center justify-between">
