@@ -109,6 +109,7 @@ export default function App() {
   const [radarViewMode, setRadarViewMode] = useState('spatial');
   const [wakeLockActive, setWakeLockActive] = useState(false);
   const [otaUpdate, setOtaUpdate] = useState(null);
+  const [otaStatus, setOtaStatus] = useState(null);
 
   // Real session stats for Apple Health Activity Rings
   const [sessionStats, setSessionStats] = useState({
@@ -138,7 +139,7 @@ export default function App() {
     isSweeping: false,
     signalLocked: false,
     hardwareResponse: [],
-    chirpBandLabel: '18.50–21.50k',
+    chirpBandLabel: '17.50–19.50k',
     clapCount: 0,
     sampleRate: 48000,
     audioChannelMode: 'mono',
@@ -165,6 +166,11 @@ export default function App() {
     breathingAmplitudeMm: 0,
     breathingWarmupSec: 15,
     breathingSqi: 0,
+    breathingStatusMessage: 'Sinyal Yetersiz — Göğüs Hizasında Sabitleyin',
+    adcClipping: false,
+    peakAmp: 0,
+    chirpGain: 0.24,
+    peakSnrDb: 0,
     stillnessSec: 0,
     deskPresent: false,
     spectrum: new Float32Array(128),
@@ -185,7 +191,7 @@ export default function App() {
     isSweeping: false,
     signalLocked: false,
     hardwareResponse: [],
-    chirpBandLabel: '18.50–21.50k',
+    chirpBandLabel: '17.50–19.50k',
     clapCount: 0,
     sampleRate: 48000,
     audioChannelMode: 'mono',
@@ -212,6 +218,11 @@ export default function App() {
     breathingAmplitudeMm: 0,
     breathingWarmupSec: 15,
     breathingSqi: 0,
+    breathingStatusMessage: 'Sinyal Yetersiz — Göğüs Hizasında Sabitleyin',
+    adcClipping: false,
+    peakAmp: 0,
+    chirpGain: 0.24,
+    peakSnrDb: 0,
     stillnessSec: 0,
     impactState: 'idle',
     impactAnalysisRemainingSec: 0,
@@ -660,6 +671,12 @@ export default function App() {
           breathingWarmupSec: frame.breathingWarmupSec,
           breathingSqi: frame.breathingSqi,
           breathingLocked: frame.breathingLocked,
+          breathingStatusMessage:
+            frame.breathingStatusMessage || 'Sinyal Yetersiz — Göğüs Hizasında Sabitleyin',
+          adcClipping: Boolean(frame.adcClipping),
+          peakAmp: frame.peakAmp || 0,
+          chirpGain: frame.chirpGain ?? 0.24,
+          peakSnrDb: frame.peakSnrDb ?? 0,
           stillnessSec: frame.stillnessSec,
           impactState: frame.impactState,
           impactAnalysisRemainingSec: frame.impactAnalysisRemainingSec,
@@ -1061,19 +1078,26 @@ export default function App() {
                 Yeni Sürüm Hazır (v{otaUpdate.versionName})
               </div>
               <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-                Mevcut uygulamayı silmeden tek dokunuşla güncelleyin
+                {otaStatus || 'Kalıcı OTA — Uygulamayı silmeden tek dokunuşla güncelleyin'}
               </div>
             </div>
             <button
               type="button"
-              onClick={() => {
+              disabled={Boolean(otaStatus)}
+              onClick={async () => {
                 triggerHaptic('tap', settings.hapticsEnabled);
-                applyOtaUpdate(otaUpdate);
+                const res = await applyOtaUpdate(otaUpdate, (msg) => setOtaStatus(msg));
+                if (res?.mode === 'ota-persistent') {
+                  showToast('Kalıcı OTA kuruldu! Yeni sürüm için uygulamayı yeniden başlatın.', 'info');
+                  setTimeout(() => window.location.reload(), 1200);
+                } else {
+                  setOtaStatus(null);
+                }
               }}
-              className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#007AFF] text-white font-bold text-[11px] active:scale-[0.98] transition"
+              className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#007AFF] text-white font-bold text-[11px] active:scale-[0.98] transition disabled:opacity-60"
             >
               <Download className="w-3.5 h-3.5" />
-              Güncelle
+              {otaStatus ? 'Kuruluyor' : 'Güncelle'}
             </button>
           </div>
         )}
@@ -1090,6 +1114,13 @@ export default function App() {
             />
             <span className="truncate">{liveMetrics.acousticLabel}</span>
           </div>
+
+          {isRunning && liveMetrics.adcClipping && (
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#FF3B30] text-white text-[10px] font-bold tabular-nums animate-pulse">
+              <AlertTriangle className="w-3 h-3" />
+              ADC Clipping ({liveMetrics.peakAmp?.toFixed(2)}) — Chirp kazancı kısıldı
+            </div>
+          )}
 
           {isRunning && !sensors.motion.isSteady && (
             <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#FF3B30]/12 text-[#FF3B30] text-[10px] font-bold">
@@ -1119,6 +1150,52 @@ export default function App() {
                 : 'Tek Mikrofon (Mono) • Mesafe & Hız Aktif'}
             </div>
           )}
+        </div>
+
+        {/* Compact Live Diagnostic HUD Strip: Tepe SNR, Seçili Bant, Solunum SQI, IMU */}
+        <div className="ios-card rounded-2xl px-2.5 py-2 grid grid-cols-4 gap-1.5 text-center tabular-nums">
+          <div className="min-w-0">
+            <div className="text-[9px] font-semibold uppercase tracking-wider text-slate-400">
+              Tepe SNR
+            </div>
+            <div className="text-[11px] font-extrabold text-[#1C1C1E] dark:text-white truncate">
+              {isRunning ? `+${Math.round(liveMetrics.peakSnrDb ?? liveMetrics.snrDb ?? 0)} dB` : '—'}
+            </div>
+          </div>
+          <div className="min-w-0 border-l border-black/[0.06] dark:border-white/[0.08] pl-1">
+            <div className="text-[9px] font-semibold uppercase tracking-wider text-slate-400">
+              Seçili Bant
+            </div>
+            <div className="text-[11px] font-extrabold text-[#007AFF] truncate">
+              {(liveMetrics.chirpBandLabel || '17.50–19.50k').replace('k', ' kHz')}
+            </div>
+          </div>
+          <div className="min-w-0 border-l border-black/[0.06] dark:border-white/[0.08] pl-1">
+            <div className="text-[9px] font-semibold uppercase tracking-wider text-slate-400">
+              Solunum SQI
+            </div>
+            <div
+              className={`text-[11px] font-extrabold truncate ${
+                (liveMetrics.breathingSqi ?? 0) >= 60
+                  ? 'text-[#34C759]'
+                  : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              {isRunning ? `%${liveMetrics.breathingSqi ?? 0}` : '—'}
+            </div>
+          </div>
+          <div className="min-w-0 border-l border-black/[0.06] dark:border-white/[0.08] pl-1">
+            <div className="text-[9px] font-semibold uppercase tracking-wider text-slate-400">
+              IMU
+            </div>
+            <div
+              className={`text-[11px] font-extrabold truncate ${
+                sensors.motion.isSteady ? 'text-[#34C759]' : 'text-[#FF3B30]'
+              }`}
+            >
+              {sensors.motion.isSteady ? 'Sabit' : 'Hareketli'}
+            </div>
+          </div>
         </div>
 
         {/* Smart iOS Charging Advisory Banner */}
@@ -1206,12 +1283,16 @@ export default function App() {
                       <div className="text-3xl font-black tabular-nums text-[#34C759] mt-0.5">
                         {!isRunning
                           ? 'Hazır'
-                          : !liveMetrics.breathingLocked
-                          ? '—'
-                          : liveMetrics.breathingRpm !== null
+                          : liveMetrics.breathingRpm !== null && (liveMetrics.breathingSqi ?? 0) >= 60
                           ? `${liveMetrics.breathingRpm} BPM`
-                          : 'Ölçülüyor...'}
+                          : '—'}
                       </div>
+                      {isRunning &&
+                        (liveMetrics.breathingRpm === null || (liveMetrics.breathingSqi ?? 0) < 60) && (
+                          <div className="text-[11px] font-semibold text-[#FF9500] mt-1">
+                            Sinyal Yetersiz — Göğüs Hizasında Sabitleyin
+                          </div>
+                        )}
                     </div>
                     <div className="text-right text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
                       <div>0.15 – 0.60 Hz</div>
@@ -1319,7 +1400,7 @@ export default function App() {
                     isRunning={isRunning}
                     alertLevel={alertLevel}
                     carrierFreq={liveMetrics.carrierFreq || settings.carrierFreq}
-                    chirpBandLabel={liveMetrics.chirpBandLabel || '18.50–21.50k'}
+                    chirpBandLabel={liveMetrics.chirpBandLabel || '17.50–19.50k'}
                     modeLabel={activeModeMeta.name}
                     theme={settings.theme}
                   />
@@ -1398,14 +1479,14 @@ export default function App() {
                 </div>
                 <div className="text-[11px] tabular-nums text-slate-500 dark:text-slate-400 truncate">
                   {!isRunning
-                    ? '0.30–4.00 m Hazır'
+                    ? '0.15–4.00 m Hazır'
                     : !liveMetrics.signalLocked
                     ? 'Yetersiz Taşıyıcı SNR'
                     : liveMetrics.cirCalibrating
                     ? 'Oda Yankı Kalibrasyonu'
                     : liveMetrics.distanceMeters !== null
-                    ? `M-of-N Yankı • Güven %${liveMetrics.distanceConfidence}`
-                    : '0.30–4.00 m Hazır'}
+                    ? `CA-CFAR • Güven %${liveMetrics.distanceConfidence}`
+                    : '0.15–4.00 m Hazır'}
                 </div>
               </div>
 
@@ -1436,20 +1517,16 @@ export default function App() {
                 <div className="text-lg font-extrabold tabular-nums text-[#1C1C1E] dark:text-white truncate">
                   {!isRunning
                     ? 'Hazır'
-                    : !liveMetrics.breathingLocked
-                    ? '—'
-                    : liveMetrics.breathingRpm !== null
+                    : liveMetrics.breathingRpm !== null && (liveMetrics.breathingSqi ?? 0) >= 60
                     ? `${liveMetrics.breathingRpm} nefes/dk`
-                    : 'İzleniyor...'}
+                    : '—'}
                 </div>
                 <div className="text-[11px] tabular-nums text-slate-500 dark:text-slate-400 truncate">
                   {!isRunning
-                    ? 'SNR ≥ 15 dB Korumalı'
-                    : !liveMetrics.breathingLocked
-                    ? 'Taşıyıcı Kilidi Gerekli'
-                    : liveMetrics.breathingRpm !== null
+                    ? 'SQI ≥ %60 Korumalı'
+                    : liveMetrics.breathingRpm !== null && (liveMetrics.breathingSqi ?? 0) >= 60
                     ? `Genlik: ${(liveMetrics.breathingAmplitudeMm ?? 0).toFixed(1)} mm • SQI %${liveMetrics.breathingSqi}`
-                    : `Genlik: ${(liveMetrics.breathingAmplitudeMm ?? 0).toFixed(1)} mm (${liveMetrics.breathingWarmupSec} sn)`}
+                    : 'Sinyal Yetersiz — Göğüs Hizasında Sabitleyin'}
                 </div>
               </div>
             </div>

@@ -1,8 +1,13 @@
 /**
- * IqDemodulator.js V7 — Complex Baseband I/Q Quadrature Phase Demodulator
- * with Strict Carrier SNR >= 15 dB Lock & 3x Ambient Phase Noise Verification.
+ * IqDemodulator.js — Complex Baseband I/Q Quadrature Phase Demodulator
  *
- * NEVER outputs fake 8–9 breaths/min from narrowband white noise!
+ * Features:
+ *  1. Explicit ±π Phase Unwrapping (both in fallback block mode & raw phase stream).
+ *  2. 0.15 – 0.60 Hz (9 – 36 BPM) physiological breathing bandpass filter.
+ *  3. Spectral Signal Quality Index (SQI %): ratio of dominant breathing peak energy
+ *     to total 0.15 – 0.60 Hz band energy.
+ *  4. Strict SQI >= 60% & Carrier SNR >= 15 dB gate — never outputs fake BPM; returns
+ *     "Sinyal Yetersiz — Göğüs Hizasında Sabitleyin" when below threshold.
  */
 
 export class IqDemodulator {
@@ -15,12 +20,12 @@ export class IqDemodulator {
     this.prevRawPhase = 0;
     this.unwrappedPhase = 0;
 
-    // 0.12 Hz – 0.50 Hz Bandpass state
+    // 0.15 Hz – 0.60 Hz Bandpass state
     this.hpPrevX = 0;
     this.hpPrevY = 0;
     this.lpY = 0;
 
-    // Ambient high-frequency phase noise estimator (1.5–6 Hz jitter floor)
+    // Ambient high-frequency phase noise estimator
     this.prevDispMm = 0;
     this.phaseNoiseEmaMm = 0.08;
 
@@ -46,6 +51,25 @@ export class IqDemodulator {
     this.lastFrameMs = nowMs;
     this.dispHistory = [];
     this.waveform.fill(0.5);
+  }
+
+  /**
+   * Unwraps a raw phase angle in [-π, +π] into continuous unwrapped phase (radians).
+   */
+  unwrapPhase(rawPhase) {
+    const twoPi = 2 * Math.PI;
+    if (!this.hasPrevPhase) {
+      this.prevRawPhase = rawPhase;
+      this.unwrappedPhase = rawPhase;
+      this.hasPrevPhase = true;
+      return this.unwrappedPhase;
+    }
+    let delta = rawPhase - this.prevRawPhase;
+    if (delta > Math.PI) delta -= twoPi;
+    else if (delta < -Math.PI) delta += twoPi;
+    this.unwrappedPhase += delta;
+    this.prevRawPhase = rawPhase;
+    return this.unwrappedPhase;
   }
 
   processBlock(
@@ -79,21 +103,10 @@ export class IqDemodulator {
 
     const carrierMag = Math.sqrt(iState * iState + qState * qState);
     const rawPhase = Math.atan2(qState, iState);
-
-    if (!this.hasPrevPhase) {
-      this.prevRawPhase = rawPhase;
-      this.unwrappedPhase = rawPhase;
-      this.hasPrevPhase = true;
-    } else {
-      let delta = rawPhase - this.prevRawPhase;
-      if (delta > Math.PI) delta -= twoPi;
-      else if (delta < -Math.PI) delta += twoPi;
-      this.unwrappedPhase += delta;
-      this.prevRawPhase = rawPhase;
-    }
+    const unwrapped = this.unwrapPhase(rawPhase);
 
     return this.processWorkletPhase(
-      this.unwrappedPhase,
+      unwrapped,
       carrierMag,
       carrierFreq,
       speedOfSound,
@@ -108,14 +121,19 @@ export class IqDemodulator {
     carrierFreq,
     speedOfSound = 343.4,
     carrierSnrDb = 0,
-    nowMs = performance.now()
+    nowMs = performance.now(),
+    rawPhase = null
   ) {
     if (this.startTimeMs === 0) this.startTimeMs = nowMs;
     const dtFrameSec = Math.max(0.015, Math.min(0.15, (nowMs - this.lastFrameMs) / 1000));
     this.lastFrameMs = nowMs;
     const twoPi = 2 * Math.PI;
 
-    // STRICT SNR LOCK: If Carrier SNR < 15 dB, hold flat waveform and return null BPM!
+    // Use explicit ±π unwrap if rawPhase is supplied
+    const effectiveUnwrapped =
+      typeof rawPhase === 'number' ? this.unwrapPhase(rawPhase) : unwrappedPhase;
+
+    // STRICT SNR LOCK: If Carrier SNR < 15 dB, hold flat waveform and return null BPM
     if (carrierSnrDb < 15 || carrierMagnitude < 1e-5) {
       for (let i = 0; i < this.waveform.length - 1; i++) {
         this.waveform[i] = this.waveform[i + 1];
@@ -124,16 +142,17 @@ export class IqDemodulator {
       return {
         breathingRpm: null,
         amplitudeMm: 0,
-        warmupRemainingSec: 15,
+        warmupRemainingSec: 12,
         waveform: this.waveform,
         carrierMagnitude,
         sqi: 0,
         locked: false,
+        statusMessage: 'Sinyal Yetersiz — Göğüs Hizasında Sabitleyin',
       };
     }
 
     const lambdaMm = (speedOfSound / carrierFreq) * 1000;
-    const totalDispMm = (unwrappedPhase * lambdaMm) / (4 * Math.PI);
+    const totalDispMm = (effectiveUnwrapped * lambdaMm) / (4 * Math.PI);
 
     // Track frame-to-frame high-frequency phase jitter floor (mm)
     const stepJitter = Math.abs(totalDispMm - this.prevDispMm);
@@ -178,53 +197,86 @@ export class IqDemodulator {
     this.waveform[this.waveform.length - 1] = normSample;
 
     const elapsedSec = (nowMs - this.startTimeMs) / 1000;
-    const warmupRemainingSec = Math.max(0, Math.ceil(15 - elapsedSec));
+    const warmupRemainingSec = Math.max(0, Math.ceil(12 - elapsedSec));
 
-    // V7 Strict Breathing Verification Lock:
-    // 1. Carrier SNR >= 15 dB (checked above)
-    // 2. Amplitude in physical chest range [0.4 mm .. 12.0 mm]
-    // 3. Amplitude >= 3.0 * ambient phase noise floor
+    // Spectral SQI (%) in 0.15 – 0.60 Hz:
+    // Dominant peak band energy (f_peak ± 0.045 Hz) / total 0.15–0.60 Hz band energy
+    let sqi = 0;
+    let dominantFreqHz = null;
     const validAmp =
-      amplitudeMm >= 0.4 &&
-      amplitudeMm <= 12.0 &&
-      amplitudeMm >= this.phaseNoiseEmaMm * 3.0;
+      amplitudeMm >= 0.35 &&
+      amplitudeMm <= 14.0 &&
+      amplitudeMm >= this.phaseNoiseEmaMm * 2.4;
 
-    let breathingRpm = null;
-    if (elapsedSec >= 10 && this.dispHistory.length >= 80 && validAmp) {
-      const hyst = Math.max(0.18, amplitudeMm * 0.2);
-      const peakTimes = [];
-      let state = 0;
-      for (let i = 0; i < this.dispHistory.length; i++) {
-        const v = this.dispHistory[i].mm;
-        if (state <= 0 && v > hyst) {
-          state = 1;
-          peakTimes.push(this.dispHistory[i].t);
-        } else if (state >= 0 && v < -hyst) {
-          state = -1;
+    if (elapsedSec >= 6 && this.dispHistory.length >= 60 && validAmp) {
+      const nPts = this.dispHistory.length;
+      const t0 = this.dispHistory[0].t / 1000;
+      // Mean removal
+      let mean = 0;
+      for (let i = 0; i < nPts; i++) mean += this.dispHistory[i].mm;
+      mean /= nPts;
+
+      // Evaluate DFT power at 0.015 Hz grid across [0.15, 0.60] Hz (31 bins)
+      const powers = [];
+      let totalBandPower = 0;
+      let bestIdx = 0;
+      let bestPow = 0;
+
+      for (let f = 0.15; f <= 0.6001; f += 0.015) {
+        let re = 0;
+        let im = 0;
+        const wFreq = twoPi * f;
+        for (let i = 0; i < nPts; i++) {
+          // Hann window over history for clean spectral concentration
+          const win = 0.5 * (1 - Math.cos((twoPi * i) / (nPts - 1)));
+          const x = (this.dispHistory[i].mm - mean) * win;
+          const dt = this.dispHistory[i].t / 1000 - t0;
+          re += x * Math.cos(wFreq * dt);
+          im -= x * Math.sin(wFreq * dt);
+        }
+        const pow = re * re + im * im;
+        const idx = powers.length;
+        powers.push({ f, pow });
+        totalBandPower += pow;
+        if (pow > bestPow) {
+          bestPow = pow;
+          bestIdx = idx;
         }
       }
-      if (peakTimes.length >= 3) {
-        const spanSec = (peakTimes[peakTimes.length - 1] - peakTimes[0]) / 1000;
-        if (spanSec >= 5.0) {
-          const bpm = Math.round(((peakTimes.length - 1) / spanSec) * 60);
-          if (bpm >= 8 && bpm <= 36) breathingRpm = bpm;
+
+      if (totalBandPower > 1e-6) {
+        // Sum power within ±3 grid steps (±0.045 Hz) around the dominant spectral peak
+        let peakBandPower = 0;
+        for (let j = Math.max(0, bestIdx - 3); j <= Math.min(powers.length - 1, bestIdx + 3); j++) {
+          peakBandPower += powers[j].pow;
         }
+        sqi = Math.min(99, Math.max(0, Math.round((peakBandPower / totalBandPower) * 100)));
+        dominantFreqHz = powers[bestIdx].f;
       }
     }
 
-    const sqi =
-      breathingRpm !== null
-        ? Math.min(96, Math.round(carrierSnrDb * 3.2))
-        : 0;
+    // Strict SQI >= 60% Gate — never display fake BPM below 60% SQI
+    let breathingRpm = null;
+    let statusMessage = 'Sinyal Yetersiz — Göğüs Hizasında Sabitleyin';
+    if (sqi >= 60 && dominantFreqHz !== null) {
+      const bpm = Math.round(dominantFreqHz * 60);
+      if (bpm >= 9 && bpm <= 36) {
+        breathingRpm = bpm;
+        statusMessage = `Kilitli • ${bpm} BPM (SQI %${sqi})`;
+      }
+    } else if (warmupRemainingSec > 0) {
+      statusMessage = `Sinyal Yetersiz — Göğüs Hizasında Sabitleyin (${warmupRemainingSec} sn)`;
+    }
 
     return {
       breathingRpm,
-      amplitudeMm: Number(amplitudeMm.toFixed(1)),
+      amplitudeMm: Number(amplitudeMm.toFixed(2)),
       warmupRemainingSec,
       waveform: this.waveform,
       carrierMagnitude,
       sqi,
       locked: true,
+      statusMessage,
     };
   }
 }

@@ -67,10 +67,14 @@ export class SonarEngine {
     this.timeR = new Float32Array(1024);
     this.chirpTimeBuf = new Float32Array(4096);
 
-    // Auto-Sweep & Hardware Response
+    // Auto-Sweep & Hardware Response (17.5 – 20.0 kHz realistic Android band)
     this.isSweeping = false;
     this.hardwareResponse = [];
     this.currentCarrierSnrDb = 0;
+    this.adcClipping = false;
+    this.adcClippingUntilMs = 0;
+    this.peakAmp = 0;
+    this.lastGainStepDownMs = 0;
 
     // Worklet telemetry
     this.latestWorklet = null;
@@ -277,6 +281,9 @@ export class SonarEngine {
       this.splitter.connect(this.analyserR, 1);
 
       this.iqDemod.reset(performance.now());
+      this.chirpFilter.resetGain();
+      this.adcClipping = false;
+      this.peakAmp = 0;
       this.workletNode = await createRadarWorkletNode(this.audioCtx, this.carrierFreq);
       if (this.workletNode) {
         this.usingWorklet = true;
@@ -284,7 +291,38 @@ export class SonarEngine {
         this.workletNode.port.onmessage = (e) => {
           const pkt = e.data;
           if (!pkt) return;
+
+          // Zero-jitter 4096-sample ring buffer snapshot from AudioWorklet thread
+          if (pkt.type === 'chirpFrame' && pkt.buffer) {
+            if (!this.isRunning || this.isSweeping) return;
+            const res = this.chirpFilter.correlateAndRange(
+              pkt.buffer,
+              this.speedOfSound,
+              this.currentCarrierSnrDb,
+              performance.now()
+            );
+            this.latestChirpRange = {
+              ...res,
+              timestampMs: performance.now(),
+            };
+            return;
+          }
+
           this.latestWorklet = pkt;
+          const nowMs = performance.now();
+          this.peakAmp = pkt.peakAmp || 0;
+
+          // ADC Clipping Protection (peak > 0.95 -> flag warning + auto step-down Chirp gain)
+          if (pkt.adcClipping || this.peakAmp > 0.95) {
+            this.adcClipping = true;
+            this.adcClippingUntilMs = nowMs + 2500;
+            if (nowMs - this.lastGainStepDownMs > 600) {
+              this.lastGainStepDownMs = nowMs;
+              this.chirpFilter.stepDownGain();
+            }
+          } else if (nowMs > this.adcClippingUntilMs) {
+            this.adcClipping = false;
+          }
 
           this.stereoCheckCount++;
           if (pkt.hasTwoInputs && pkt.rmsL > 1e-4 && pkt.rmsDiff > pkt.rmsL * 0.0025) {
@@ -302,7 +340,8 @@ export class SonarEngine {
             this.carrierFreq,
             this.speedOfSound,
             this.currentCarrierSnrDb,
-            performance.now()
+            nowMs,
+            typeof pkt.rawPhase === 'number' ? pkt.rawPhase : null
           );
         };
       } else {
@@ -394,12 +433,40 @@ export class SonarEngine {
       this.mtiSamples = 0;
       this.iqDemod.reset(performance.now());
 
-      // Prepare FDM Channel B (18.50 -> 20.40 kHz) 16 ms Chirp every 200 ms
-      this.chirpFilter.prepare(this.audioCtx);
+      // Select best 2.0 kHz Chirp sub-band in 17.5–20.0 kHz from sweep response
+      const bestBand = this._selectBest2kSubBand(response);
+      this.chirpFilter.prepare(this.audioCtx, bestBand.fStart, bestBand.fEnd);
       this._startFdmChirpLoop();
     }
 
     this.isSweeping = false;
+  }
+
+  /**
+   * Selects the 2.0 kHz sub-band inside [17.5 kHz, 20.0 kHz] with highest average SNR.
+   */
+  _selectBest2kSubBand(response) {
+    const candidates = [
+      { fStart: 17500, fEnd: 19500 },
+      { fStart: 17750, fEnd: 19750 },
+      { fStart: 18000, fEnd: 20000 },
+    ];
+    if (!response || response.length === 0) return candidates[0];
+
+    let best = candidates[0];
+    let bestScore = -1;
+    for (const band of candidates) {
+      const inBand = response.filter((r) => r.freq >= band.fStart && r.freq <= band.fEnd);
+      const score =
+        inBand.length > 0
+          ? inBand.reduce((acc, r) => acc + r.snr, 0) / inBand.length
+          : 0;
+      if (score > bestScore) {
+        bestScore = score;
+        best = band;
+      }
+    }
+    return best;
   }
 
   _startFdmChirpLoop() {
@@ -410,7 +477,13 @@ export class SonarEngine {
       this.chirpFilter.emitChirp(this.audioCtx);
 
       setTimeout(() => {
-        if (!this.isRunning || this.isSweeping || !this.analyserL) return;
+        if (!this.isRunning || this.isSweeping) return;
+        // Prefer zero-jitter AudioWorklet ring buffer snapshot
+        if (this.usingWorklet && this.workletNode) {
+          this.workletNode.port.postMessage({ requestSnapshot: true });
+          return;
+        }
+        if (!this.analyserL) return;
         this.analyserL.getFloatTimeDomainData(this.chirpTimeBuf);
         const res = this.chirpFilter.correlateAndRange(
           this.chirpTimeBuf,
@@ -934,6 +1007,12 @@ export class SonarEngine {
       breathingWarmupSec: iqResult.warmupRemainingSec,
       breathingSqi: iqResult.sqi || 0,
       breathingLocked: iqResult.locked,
+      breathingStatusMessage:
+        iqResult.statusMessage || 'Sinyal Yetersiz — Göğüs Hizasında Sabitleyin',
+      adcClipping: this.adcClipping,
+      peakAmp: Number((this.peakAmp || 0).toFixed(3)),
+      chirpGain: this.chirpFilter.chirpGain,
+      peakSnrDb: Math.max(Math.round(snrDb), Math.round(cir?.peakSnrDb || 0)),
       stillnessSec,
       deskPresent:
         signalLocked &&
@@ -961,7 +1040,7 @@ export class SonarEngine {
       isSweeping: false,
       signalLocked: false,
       hardwareResponse: this.hardwareResponse,
-      chirpBandLabel: '18.50–21.50k',
+      chirpBandLabel: '17.50–19.50k',
       sampleRate: this.sampleRate,
       speedOfSound: this.speedOfSound,
       audioChannelMode: 'mono',
@@ -992,9 +1071,14 @@ export class SonarEngine {
       dopplerScore: 0,
       breathingRpm: null,
       breathingAmplitudeMm: 0,
-      breathingWarmupSec: 15,
+      breathingWarmupSec: 12,
       breathingSqi: 0,
       breathingLocked: false,
+      breathingStatusMessage: 'Sinyal Yetersiz — Göğüs Hizasında Sabitleyin',
+      adcClipping: false,
+      peakAmp: 0,
+      chirpGain: this.chirpFilter.chirpGain,
+      peakSnrDb: 0,
       stillnessSec: 0,
       deskPresent: false,
       spectrum: this.spectrumBins,
@@ -1077,13 +1161,15 @@ export class SonarEngine {
         : results.reduce((best, r) => (r.snr > best.snr ? r : best), results[0]);
 
     this.configure({ carrierFreq: chosen.freq, noiseFloor: measuredNoiseFloor });
-    this.chirpFilter.prepare(this.audioCtx);
+    const bestBand = this._selectBest2kSubBand(results);
+    this.chirpFilter.prepare(this.audioCtx, bestBand.fStart, bestBand.fEnd);
     this._startFdmChirpLoop();
     this.isSweeping = false;
 
     const profile = {
       optimalFreq: chosen.freq,
       bestSnr: chosen.snr,
+      chirpBand: `${(bestBand.fStart / 1000).toFixed(2)}–${(bestBand.fEnd / 1000).toFixed(2)} kHz`,
       noiseFloor: measuredNoiseFloor,
       samples: results,
       calibratedAt: new Date().toISOString(),
