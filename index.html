@@ -28,6 +28,17 @@
   </head>
   <body class="bg-[#F2F2F7] text-[#1C1C1E] dark:bg-[#000000] dark:text-[#F2F2F7] antialiased selection:bg-[#007AFF]/20 selection:text-[#007AFF]">
     <div id="root"></div>
+    <script>
+      if (window.location.protocol === 'file:') {
+        var css = document.createElement('link');
+        css.rel = 'stylesheet';
+        css.href = './standalone/sonarguard.css';
+        document.head.appendChild(css);
+        var js = document.createElement('script');
+        js.src = './standalone/sonarguard.js';
+        document.body.appendChild(js);
+      }
+    </script>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>
